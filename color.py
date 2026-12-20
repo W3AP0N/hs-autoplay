@@ -1,0 +1,417 @@
+import random
+import time
+import keyboard
+import pyautogui
+
+# --- CONFIGURATION ---
+pyautogui.FAILSAFE = True
+pyautogui.PAUSE = 0
+SKIP_KEY = 'f8'
+skip_requested = False
+last_skip_time = 0.0
+
+# State definitions using relative coordinates (0.0 - 1.0) inside a 16:9 game box.
+# IMPORTANT: Replace these placeholder 'pos' and 'rgb' values with your own measured values!
+STATE_POINTS = {
+    'play': {
+        'pos': (0.7301, 0.8146),
+        'rgb': (52, 248, 255),
+        'box': (0.7016, 0.7764, 0.7562, 0.8597),
+        'tol': 45,
+    },
+    'found': {
+        'pos': (0.5148, 0.8361),
+        'rgb': (62, 61, 56),
+        'tol': 50,
+    },
+    'confirm': {
+        'pos': (0.4941, 0.7632),
+        'rgb': (180, 232, 255),
+        'box': (0.4664, 0.7646, 0.5367, 0.7944),
+        'tol': 45,
+    },
+    '1mana': {
+        'pos': (0.6918, 0.9181),
+        'rgbs': [
+            (39, 70, 105),
+            (48, 82, 121),
+        ],
+        'tol': 45,
+    },
+    'endturn': {
+        'pos': (0.8082, 0.4340),
+        'rgbs': [
+            (242, 193, 123),
+            (168, 145, 129),
+            (241, 209, 181),
+            (160, 199, 172),
+        ],
+        'box': (0.7836, 0.4285, 0.8434, 0.4667),
+        'tol': 45,
+    },
+    'confirm_endturn': {
+        'pos': (0.8145, 0.4389),
+        'rgb': (78, 64, 53),
+        'tol': 40,
+    },
+    'settings': {
+        'pos': (0.980, 0.960),
+        'box': (0.455, 0.775, 0.545, 0.825),
+        'rgb': (140, 140, 140),
+        'tol': 40,
+    },
+    'concede': {
+        'pos': (0.4652, 0.3465),
+        'rgb': (143, 31, 16),
+        'box': (0.4551, 0.3333, 0.5453, 0.3590),
+        'tol': 45,
+    },
+    'match_end_text': {
+        'positions': [
+            (0.4219, 0.9340),
+            (0.4293, 0.9368),
+            (0.4734, 0.9424),
+            (0.5293, 0.9444),
+            (0.5785, 0.9521),
+        ],
+        'rgb': (255, 255, 255),
+        'tol': 10,
+    },
+}
+
+
+def _on_skip_press(event):
+    global skip_requested, last_skip_time
+    now = time.time()
+    # Only accept a skip if at least 0.5s has passed since the last one
+    if now - last_skip_time > 0.5:
+        skip_requested = True
+        last_skip_time = now
+
+
+keyboard.on_press_key(SKIP_KEY, _on_skip_press)
+
+
+# --- COORDINATE & COLOR FUNCTIONS ---
+
+def get_game_rect():
+    """Returns (left, top, width, height) of the game area.
+    Currently uses the full screen; can be swapped to pygetwindow later."""
+    w, h = pyautogui.size()
+    return (0, 0, w, h)
+
+
+def rel_to_screen(rel_x, rel_y, base_aspect=16/9):
+    """Maps a relative (0.0-1.0) point inside a centered 16:9 box to screen pixels."""
+    left, top, w, h = get_game_rect()
+
+    if (w / h) > base_aspect:
+        eff_w = h * base_aspect
+        eff_h = h
+        off_x = left + (w - eff_w) / 2
+        off_y = top
+    else:
+        eff_w = w
+        eff_h = w / base_aspect
+        off_x = left
+        off_y = top + (h - eff_h) / 2
+
+    return int(off_x + eff_w * rel_x), int(off_y + eff_h * rel_y)
+
+
+def get_pixel_color(rel_x, rel_y):
+    """Returns the RGB tuple of the pixel at the given relative coordinate."""
+    x, y = rel_to_screen(rel_x, rel_y)
+    return pyautogui.pixel(x, y)
+
+
+def color_matches(actual_rgb, target_rgb, tolerance=35):
+    """Returns True if actual_rgb is within tolerance of target_rgb."""
+    return all(abs(a - t) <= tolerance for a, t in zip(actual_rgb, target_rgb))
+
+
+def check_state(state_key):
+    """Returns True if the pixel color(s) for state_key match the target."""
+    cfg = STATE_POINTS[state_key]
+    tol = cfg['tol']
+
+    # Ha több pozíció van megadva, MINDNEK stimmelnie kell egyszerre
+    if 'positions' in cfg:
+        return all(
+            color_matches(get_pixel_color(*p), cfg['rgb'], tol)
+            for p in cfg['positions']
+        )
+
+    actual = get_pixel_color(*cfg['pos'])
+    if 'rgbs' in cfg:
+        return any(color_matches(actual, target, tol) for target in cfg['rgbs'])
+    return color_matches(actual, cfg['rgb'], tol)
+
+
+def check_match_end():
+    """Returns True if the 'Click to continue' text is detected."""
+    return check_state('match_end_text')
+
+def check_endturn_safe():
+    # 1. Alap színellenőrzés (sárga / arany / zöld árnyalatok)
+    if not check_state('endturn'):
+        return False
+
+    # 2. Pici screenshot a gomb dobozáról
+    x1, y1, x2, y2 = STATE_POINTS['endturn']['box']
+    px1, py1 = rel_to_screen(x1, y1)
+    px2, py2 = rel_to_screen(x2, y2)
+
+    region = (px1, py1, max(1, px2 - px1), max(1, py2 - py1))
+    btn_img = pyautogui.screenshot(region=region)
+
+    # Sötét/fekete pixelek aránya (az "END TURN" betűi)
+    pixels = list(btn_img.get_flattened_data())
+    dark_count = sum(1 for r, g, b in pixels if r < 60 and g < 60 and b < 60)
+    dark_ratio = dark_count / len(pixels)
+
+    return dark_ratio > 0.05
+
+
+# --- UTILITY FUNCTIONS ---
+
+def random_wait(min_val=0.1, max_val=0.5):
+    """Waits for a random duration between min_val and max_val seconds."""
+    time.sleep(random.uniform(min_val, max_val))
+
+
+def check_skip(step_name, silent=False):
+    global skip_requested
+    if skip_requested:
+        skip_requested = False
+        if not silent:
+            print(f"  [{SKIP_KEY.upper()} pressed, SKIPPING]")
+        random_wait(0.2, 0.4)
+        return True
+    return False
+
+
+def bezier_point(t, p0, p1, p2, p3):
+    return (1 - t)**3 * p0 + 3 * (1 - t)**2 * t * p1 + 3 * (1 - t) * t**2 * p2 + t**3 * p3
+
+
+def smooth_move(target_x, target_y, steps=None):
+    start_x, start_y = pyautogui.position()
+    if steps is None:
+        steps = random.randint(25, 45)
+
+    offset = random.randint(50, 150)
+    ctrl1_x = start_x + (target_x - start_x) * random.uniform(0.2, 0.4) + random.randint(-offset, offset)
+    ctrl1_y = start_y + (target_y - start_y) * random.uniform(0.2, 0.4) + random.randint(-offset, offset)
+    ctrl2_x = start_x + (target_x - start_x) * random.uniform(0.6, 0.8) + random.randint(-offset, offset)
+    ctrl2_y = start_y + (target_y - start_y) * random.uniform(0.6, 0.8) + random.randint(-offset, offset)
+
+    for i in range(1, steps + 1):
+        t_lin = i / steps
+        t = t_lin * t_lin * (3 - 2 * t_lin)
+        x = bezier_point(t, start_x, ctrl1_x, ctrl2_x, target_x)
+        y = bezier_point(t, start_y, ctrl1_y, ctrl2_y, target_y)
+        if i < steps:
+            x += random.uniform(-1.5, 1.5)
+            y += random.uniform(-1.5, 1.5)
+        pyautogui.moveTo(x, y)
+        time.sleep(random.uniform(0.005, 0.015))
+
+
+def micro_adjust():
+    """Small mouse adjustment right before clicking."""
+    curr_x, curr_y = pyautogui.position()
+    off_x = random.uniform(-2, 2)
+    off_y = random.uniform(-2, 2)
+    pyautogui.moveTo(curr_x + off_x, curr_y + off_y, duration=random.uniform(0.05, 0.15))
+
+
+def move_to_left_side():
+    target_x, target_y = rel_to_screen(random.uniform(0.02, 0.10), random.uniform(0.25, 0.75))
+    smooth_move(target_x, target_y)
+
+
+def random_screen_click():
+    target_x, target_y = rel_to_screen(random.uniform(0.20, 0.80), random.uniform(0.20, 0.80))
+    smooth_move(target_x, target_y)
+    random_wait(0.05, 0.15)
+    pyautogui.click()
+
+
+def click_state(state_key):
+    """Clicks at a random point inside the button's relative bounding box."""
+    cfg = STATE_POINTS[state_key]
+
+    if 'box' in cfg:
+        x1, y1, x2, y2 = cfg['box']
+        rel_x = random.uniform(x1, x2)
+        rel_y = random.uniform(y1, y2)
+    else:
+        # Tartalék, ha valamiért nincs megadva 'box'
+        rel_x, rel_y = cfg['pos']
+
+    tx, ty = rel_to_screen(rel_x, rel_y)
+    smooth_move(tx, ty)
+    micro_adjust()
+    random_wait(0.05, 0.15)
+    pyautogui.click()
+    random_wait(0.2, 0.4)
+    move_to_left_side()
+
+
+def wait_and_click(state_key, message, check_end=False):
+    print(f"> {message}")
+    while True:
+        if check_skip(message):
+            return 'skip'
+        if check_end and check_match_end():
+            return 'match_end'
+
+        # Ha az 'endturn'-t várjuk, a homokvihar-biztos ellenőrzést használjuk
+        found = check_endturn_safe() if state_key == 'endturn' else check_state(state_key)
+
+        if found:
+            click_state(state_key)
+            return 'ok'
+        random_wait(0.2, 0.5)
+
+
+def wait_for_state(state_key, message=None, check_end=False, silent_skip=False):
+    if message:
+        print(f"> {message}")
+    while True:
+        if check_skip(message or state_key, silent=silent_skip):
+            return 'skip'
+        if check_end and check_match_end():
+            return 'match_end'
+        if check_state(state_key):
+            return 'ok'
+        random_wait(0.2, 0.5)
+
+
+def wait_for_match_end(message="Waiting for match result..."):
+    print(f"> {message}")
+    while True:
+        if check_skip(message):
+            return 'skip'
+        if check_match_end():
+            return 'ok'
+        random_wait(0.2, 0.5)
+
+
+def verify_endturn(max_time=3.0):
+    """Checks for confirm_endturn color for a few seconds.
+    Returns: 'ok' (confirmed), 'fail' (not found), 'match_end', or 'skip'."""
+    start_time = time.time()
+    while time.time() - start_time < max_time:
+        if check_skip("Turn verification"):
+            return 'skip'
+        if check_match_end():
+            return 'match_end'
+        if check_state('confirm_endturn'):
+            return 'ok'
+        random_wait(0.2, 0.4)
+    return 'fail'
+
+
+def handle_match_end():
+    print("> Match ended! Clicking through screens until Play appears...")
+    while True:
+        if check_skip("Post-match clicking"):
+            return
+        if check_state('play'):
+            return
+        random_screen_click()
+        random_wait(1.5, 3.0)
+
+
+# --- MAIN GAME LOOP ---
+
+print(f"Ready! Color-based mode active. (Skip step: {SKIP_KEY.upper()} | Emergency stop: drag mouse to top-left corner)\n")
+
+match_count = 1
+
+while True:
+    print(f"=== Match #{match_count} ===")
+
+    # 1. Start / Play
+    play_msg = "Go to the play tab..." if match_count == 1 else "Ready for the next game..."
+    play_result = wait_and_click('play', play_msg)
+
+    if play_result == 'ok':
+        print("  Starting match search...")
+        random_wait(0.5, 1.0)
+
+        # 2. Wait for match found (only if Play wasn't skipped)
+        if wait_for_state('found') == 'ok':
+            print("  Match found!")
+            random_wait(0.5, 1.0)
+
+    # 3. Starting hand confirmation
+    confirm_result = wait_and_click('confirm', "Confirming starting hand...", check_end=True)
+    if confirm_result == 'match_end':
+        handle_match_end()
+        match_count += 1
+        continue
+    elif confirm_result == 'ok':
+        print("  Hand confirmed!")
+        random_wait(0.5, 1.0)
+
+    # 4. Wait for Turn 1 (1 mana crystal)
+    mana_result = wait_for_state('1mana', "Waiting for your first turn...", check_end=True)
+    if mana_result == 'match_end':
+        handle_match_end()
+        match_count += 1
+        continue
+
+    # 5. End Turn Loop (5 confirmed turns)
+    early_end = False
+    successful_turns = 0
+    while successful_turns < 5:
+        result = wait_and_click(
+            'endturn',
+            f"Turn {successful_turns + 1}/5 - waiting for End Turn button...",
+            check_end=True
+        )
+
+        if result == 'match_end':
+            early_end = True
+            break
+        elif result == 'skip':
+            successful_turns += 1
+            continue
+        elif result == 'ok':
+            random_wait(1.0, 2.0)
+            verification = verify_endturn(max_time=3.0)
+
+            if verification == 'match_end':
+                early_end = True
+                break
+            elif verification == 'ok':
+                successful_turns += 1
+                random_wait(1.0, 2.0)
+            elif verification == 'skip':
+                successful_turns += 1
+            else:
+                print(f"  Turn did not end, retrying turn {successful_turns + 1}/5...")
+                random_wait(0.5, 1.0)
+
+    if early_end:
+        handle_match_end()
+        match_count += 1
+        continue
+
+    # 6. Open Settings & Concede
+    if wait_and_click('settings', "Opening menu...") == 'ok':
+        random_wait(0.4, 0.8)
+
+    if wait_and_click('concede', "Conceding match...") == 'ok':
+        random_wait(0.5, 1.0)
+
+    # 7. Wait for defeat/victory screen and return to lobby
+    if wait_for_match_end() == 'ok':
+        handle_match_end()
+
+    print(f"Match #{match_count} complete!\n")
+    match_count += 1
+    random_wait(0.5, 1.5)
