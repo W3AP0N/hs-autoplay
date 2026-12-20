@@ -2,6 +2,7 @@ import random
 import time
 import keyboard
 import pyautogui
+import win32gui
 
 # --- CONFIGURATION ---
 pyautogui.FAILSAFE = True
@@ -14,21 +15,31 @@ last_skip_time = 0.0
 # IMPORTANT: Replace these placeholder 'pos' and 'rgb' values with your own measured values!
 STATE_POINTS = {
     'play': {
-        'pos': (0.7301, 0.8146),
-        'rgb': (52, 248, 255),
-        'box': (0.7016, 0.7764, 0.7562, 0.8597),
+        'pos': (0.7285, 0.7785),
+        'rgb': (92, 255, 255),
+        'box': (0.7008, 0.7708, 0.7621, 0.8757),
         'tol': 45,
     },
     'found': {
         'pos': (0.5148, 0.8361),
         'rgb': (62, 61, 56),
-        'tol': 50,
+        'tol': 18,
+    },
+    'search_stopped': {
+        'pos': (0.5148, 0.8361),
+        'rgb': (74, 21, 19),
+        'tol': 20,
+    },
+    'search_restarted': {
+        'pos': (0.5145, 0.8333),
+        'rgb': (241, 206, 179),
+        'tol': 25,
     },
     'confirm': {
         'pos': (0.4941, 0.7632),
         'rgb': (180, 232, 255),
         'box': (0.4664, 0.7646, 0.5367, 0.7944),
-        'tol': 45,
+        'tol': 25,
     },
     '1mana': {
         'pos': (0.6918, 0.9181),
@@ -45,6 +56,7 @@ STATE_POINTS = {
             (168, 145, 129),
             (241, 209, 181),
             (160, 199, 172),
+            (255, 255, 183),
         ],
         'box': (0.7836, 0.4285, 0.8434, 0.4667),
         'tol': 45,
@@ -55,10 +67,8 @@ STATE_POINTS = {
         'tol': 40,
     },
     'settings': {
-        'pos': (0.980, 0.960),
-        'box': (0.455, 0.775, 0.545, 0.825),
-        'rgb': (140, 140, 140),
-        'tol': 40,
+        'box': (0.9668, 0.9618, 0.9871, 0.9847),
+        'anchor': 'bottom_right',
     },
     'concede': {
         'pos': (0.4652, 0.3465),
@@ -94,29 +104,38 @@ keyboard.on_press_key(SKIP_KEY, _on_skip_press)
 
 # --- COORDINATE & COLOR FUNCTIONS ---
 
+GAME_WINDOW_TITLE = "Hearthstone"
+
 def get_game_rect():
-    """Returns (left, top, width, height) of the game area.
-    Currently uses the full screen; can be swapped to pygetwindow later."""
+    """Returns (left, top, width, height) of the Hearthstone client area
+    (excluding window borders and title bar). Falls back to full screen if not found."""
+    hwnd = win32gui.FindWindow(None, GAME_WINDOW_TITLE)
+    if hwnd and win32gui.IsWindowVisible(hwnd) and not win32gui.IsIconic(hwnd):
+        # A belső játéktér (client area) mérete címsor és keret nélkül
+        left, top, right, bottom = win32gui.GetClientRect(hwnd)
+        # Átváltás képernyő-koordinátákra
+        screen_left, screen_top = win32gui.ClientToScreen(hwnd, (left, top))
+        w = right - left
+        h = bottom - top
+        if w > 0 and h > 0:
+            return (screen_left, screen_top, w, h)
+
+    # Tartalék: ha nincs nyitva / le van téve tálcára, teljes képernyő
     w, h = pyautogui.size()
     return (0, 0, w, h)
 
 
-def rel_to_screen(rel_x, rel_y, base_aspect=16/9):
-    """Maps a relative (0.0-1.0) point inside a centered 16:9 box to screen pixels."""
+def rel_to_screen(rel_x, rel_y, anchor='center', base_aspect=16/9):
+    """Hearthstone (Unity) skálázás: mindig a magassághoz (h) igazodik."""
     left, top, w, h = get_game_rect()
+    eff_w = h * base_aspect
 
-    if (w / h) > base_aspect:
-        eff_w = h * base_aspect
-        eff_h = h
-        off_x = left + (w - eff_w) / 2
-        off_y = top
+    if anchor == 'bottom_right':
+        off_x = left + (w - eff_w)
     else:
-        eff_w = w
-        eff_h = w / base_aspect
-        off_x = left
-        off_y = top + (h - eff_h) / 2
+        off_x = left + (w - eff_w) / 2
 
-    return int(off_x + eff_w * rel_x), int(off_y + eff_h * rel_y)
+    return int(off_x + eff_w * rel_x), int(top + h * rel_y)
 
 
 def get_pixel_color(rel_x, rel_y):
@@ -153,11 +172,12 @@ def check_match_end():
     return check_state('match_end_text')
 
 def check_endturn_safe():
-    # 1. Alap színellenőrzés (sárga / arany / zöld árnyalatok)
+    pos = STATE_POINTS['endturn']['pos']
+    actual = get_pixel_color(*pos)
+
     if not check_state('endturn'):
         return False
 
-    # 2. Pici screenshot a gomb dobozáról
     x1, y1, x2, y2 = STATE_POINTS['endturn']['box']
     px1, py1 = rel_to_screen(x1, y1)
     px2, py2 = rel_to_screen(x2, y2)
@@ -165,7 +185,6 @@ def check_endturn_safe():
     region = (px1, py1, max(1, px2 - px1), max(1, py2 - py1))
     btn_img = pyautogui.screenshot(region=region)
 
-    # Sötét/fekete pixelek aránya (az "END TURN" betűi)
     pixels = list(btn_img.get_flattened_data())
     dark_count = sum(1 for r, g, b in pixels if r < 60 and g < 60 and b < 60)
     dark_ratio = dark_count / len(pixels)
@@ -241,16 +260,16 @@ def random_screen_click():
 def click_state(state_key):
     """Clicks at a random point inside the button's relative bounding box."""
     cfg = STATE_POINTS[state_key]
+    anchor = cfg.get('anchor', 'center')  # <--- Ezt add hozzá
 
     if 'box' in cfg:
         x1, y1, x2, y2 = cfg['box']
         rel_x = random.uniform(x1, x2)
         rel_y = random.uniform(y1, y2)
     else:
-        # Tartalék, ha valamiért nincs megadva 'box'
         rel_x, rel_y = cfg['pos']
 
-    tx, ty = rel_to_screen(rel_x, rel_y)
+    tx, ty = rel_to_screen(rel_x, rel_y, anchor=anchor)  # <--- Itt add át
     smooth_move(tx, ty)
     micro_adjust()
     random_wait(0.05, 0.15)
@@ -259,21 +278,30 @@ def click_state(state_key):
     move_to_left_side()
 
 
-def wait_and_click(state_key, message, check_end=False):
+def wait_and_click(state_key, message, check_end=False, confirm_duration=0.0):
     print(f"> {message}")
+    match_start = None
     while True:
         if check_skip(message):
             return 'skip'
         if check_end and check_match_end():
             return 'match_end'
 
-        # Ha az 'endturn'-t várjuk, a homokvihar-biztos ellenőrzést használjuk
         found = check_endturn_safe() if state_key == 'endturn' else check_state(state_key)
 
         if found:
-            click_state(state_key)
-            return 'ok'
-        random_wait(0.2, 0.5)
+            if confirm_duration <= 0:
+                click_state(state_key)
+                return 'ok'
+            if match_start is None:
+                match_start = time.time()
+            elif time.time() - match_start >= confirm_duration:
+                click_state(state_key)
+                return 'ok'
+        else:
+            match_start = None
+
+        random_wait(0.15, 0.25)
 
 
 def wait_for_state(state_key, message=None, check_end=False, silent_skip=False):
@@ -298,6 +326,29 @@ def wait_for_match_end(message="Waiting for match result..."):
             return 'ok'
         random_wait(0.2, 0.5)
 
+def wait_for_match_found():
+    """Waits for match found. If search is stopped, waits until manually restarted."""
+    while True:
+        if check_skip("Match search"):
+            return 'skip'
+
+        if check_state('found'):
+            return 'ok'
+
+        if check_state('search_stopped'):
+            print("  [!] Search was stopped! Please restart the search manually...")
+            # Várunk, amíg megjelenik az újraindított keresés színe
+            while True:
+                if check_skip("Waiting for manual search restart"):
+                    return 'skip'
+                if check_state('search_restarted'):
+                    print("  Starting match search...")
+                    random_wait(0.5, 1.0)
+                    break
+                random_wait(0.2, 0.5)
+
+        random_wait(0.2, 0.5)
+
 
 def verify_endturn(max_time=3.0):
     """Checks for confirm_endturn color for a few seconds.
@@ -308,9 +359,16 @@ def verify_endturn(max_time=3.0):
             return 'skip'
         if check_match_end():
             return 'match_end'
-        if check_state('confirm_endturn'):
+
+        pos = STATE_POINTS['confirm_endturn']['pos']
+        actual = get_pixel_color(*pos)
+        matched = check_state('confirm_endturn')
+        print(f"  [DEBUG] confirm_endturn -> látott: {actual} | egyezik: {matched}")
+
+        if matched:
             return 'ok'
         random_wait(0.2, 0.4)
+
     return 'fail'
 
 
@@ -324,6 +382,10 @@ def handle_match_end():
         random_screen_click()
         random_wait(1.5, 3.0)
 
+rect = get_game_rect()
+px, py = rel_to_screen(*STATE_POINTS['play']['pos'])
+print(f"Ablak: {rect} | Play pozíció: ({px}, {py}) | Szín ott: {pyautogui.pixel(px, py)}")
+pyautogui.moveTo(px, py, duration=0.5)
 
 # --- MAIN GAME LOOP ---
 
@@ -343,12 +405,12 @@ while True:
         random_wait(0.5, 1.0)
 
         # 2. Wait for match found (only if Play wasn't skipped)
-        if wait_for_state('found') == 'ok':
+        if wait_for_match_found() == 'ok':
             print("  Match found!")
             random_wait(0.5, 1.0)
 
     # 3. Starting hand confirmation
-    confirm_result = wait_and_click('confirm', "Confirming starting hand...", check_end=True)
+    confirm_result = wait_and_click('confirm', "Confirming starting hand...", check_end=True, confirm_duration=0.8)
     if confirm_result == 'match_end':
         handle_match_end()
         match_count += 1
@@ -402,8 +464,9 @@ while True:
         continue
 
     # 6. Open Settings & Concede
-    if wait_and_click('settings', "Opening menu...") == 'ok':
-        random_wait(0.4, 0.8)
+    print("> Opening menu...")
+    click_state('settings')
+    random_wait(0.4, 0.8)
 
     if wait_and_click('concede', "Conceding match...") == 'ok':
         random_wait(0.5, 1.0)

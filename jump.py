@@ -1,7 +1,7 @@
 import time
 import pyautogui
 
-REL_X, REL_Y = 0.6918, 0.9181
+REL_X, REL_Y = 0.5145, 0.8333
 
 def rel_to_screen(rel_x, rel_y, base_aspect=16/9):
     w, h = pyautogui.size()
