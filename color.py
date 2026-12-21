@@ -1,13 +1,13 @@
 import random
 import time
-import keyboard
+from pynput import keyboard as pynput_kb
 import pyautogui
-import win32gui
+import pywinctl as pwc
 
 # --- CONFIGURATION ---
 pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0
-SKIP_KEY = 'f8'
+SKIP_KEY = pynput_kb.Key.f8
 skip_requested = False
 last_skip_time = 0.0
 
@@ -85,42 +85,47 @@ STATE_POINTS = {
             (0.5785, 0.9521),
         ],
         'rgb': (255, 255, 255),
-        'tol': 10,
+        'tol': 20,
     },
 }
 
 
-def _on_skip_press(event):
+def _on_skip_press(key):
     global skip_requested, last_skip_time
-    now = time.time()
-    # Only accept a skip if at least 0.5s has passed since the last one
-    if now - last_skip_time > 0.5:
-        skip_requested = True
-        last_skip_time = now
+    if key == SKIP_KEY:
+        now = time.time()
+        if now - last_skip_time > 0.5:
+            skip_requested = True
+            last_skip_time = now
 
-
-keyboard.on_press_key(SKIP_KEY, _on_skip_press)
-
+_listener = pynput_kb.Listener(on_press=_on_skip_press)
+_listener.daemon = True
+_listener.start()
 
 # --- COORDINATE & COLOR FUNCTIONS ---
 
 GAME_WINDOW_TITLE = "Hearthstone"
 
-def get_game_rect():
-    """Returns (left, top, width, height) of the Hearthstone client area
-    (excluding window borders and title bar). Falls back to full screen if not found."""
-    hwnd = win32gui.FindWindow(None, GAME_WINDOW_TITLE)
-    if hwnd and win32gui.IsWindowVisible(hwnd) and not win32gui.IsIconic(hwnd):
-        # A belső játéktér (client area) mérete címsor és keret nélkül
-        left, top, right, bottom = win32gui.GetClientRect(hwnd)
-        # Átváltás képernyő-koordinátákra
-        screen_left, screen_top = win32gui.ClientToScreen(hwnd, (left, top))
-        w = right - left
-        h = bottom - top
-        if w > 0 and h > 0:
-            return (screen_left, screen_top, w, h)
+_last_game_rect = None
 
-    # Tartalék: ha nincs nyitva / le van téve tálcára, teljes képernyő
+def get_game_rect():
+    """Returns (left, top, width, height) of the Hearthstone window.
+    Works on both Windows and Linux (X11). Falls back to last known rect or full screen."""
+    global _last_game_rect
+    try:
+        windows = pwc.getWindowsWithTitle(GAME_WINDOW_TITLE)
+        if windows:
+            win = windows[0]
+            if not win.isMinimized and win.width > 0 and win.height > 0:
+                _last_game_rect = (win.left, win.top, win.width, win.height)
+                return _last_game_rect
+    except Exception:
+        pass  # Linux/X11 BadWindow error, ha egy másik ablak épp bezáródik
+
+    if _last_game_rect is not None:
+        return _last_game_rect
+
+    # Tartalék: ha még egyszer sem találta meg, teljes képernyő
     w, h = pyautogui.size()
     return (0, 0, w, h)
 
@@ -138,9 +143,24 @@ def rel_to_screen(rel_x, rel_y, anchor='center', base_aspect=16/9):
     return int(off_x + eff_w * rel_x), int(top + h * rel_y)
 
 
+_offscreen_warned = False
+
 def get_pixel_color(rel_x, rel_y):
-    """Returns the RGB tuple of the pixel at the given relative coordinate."""
+    """Returns the RGB tuple of the pixel, or None if outside the screen."""
+    global _offscreen_warned
     x, y = rel_to_screen(rel_x, rel_y)
+    sw, sh = pyautogui.size()
+
+    if x < 0 or y < 0 or x >= sw or y >= sh:
+        if not _offscreen_warned:
+            print(f"  [!] Hearthstone window is off-screen! - Waiting...")
+            _offscreen_warned = True
+        return None
+
+    if _offscreen_warned:
+        print("  [OK] Window is back on screen, resuming...")
+        _offscreen_warned = False
+
     return pyautogui.pixel(x, y)
 
 
@@ -154,18 +174,20 @@ def check_state(state_key):
     cfg = STATE_POINTS[state_key]
     tol = cfg['tol']
 
-    # Ha több pozíció van megadva, MINDNEK stimmelnie kell egyszerre
+# Ha több pozíció van megadva, MINDNEK stimmelnie kell egyszerre
     if 'positions' in cfg:
-        return all(
-            color_matches(get_pixel_color(*p), cfg['rgb'], tol)
-            for p in cfg['positions']
-        )
+        colors = [get_pixel_color(*p) for p in cfg['positions']]
+        if any(c is None for c in colors):
+            return False
+        return all(color_matches(c, cfg['rgb'], tol) for c in colors)
 
     actual = get_pixel_color(*cfg['pos'])
+    if actual is None:
+        return False
+
     if 'rgbs' in cfg:
         return any(color_matches(actual, target, tol) for target in cfg['rgbs'])
     return color_matches(actual, cfg['rgb'], tol)
-
 
 def check_match_end():
     """Returns True if the 'Click to continue' text is detected."""
@@ -204,7 +226,7 @@ def check_skip(step_name, silent=False):
     if skip_requested:
         skip_requested = False
         if not silent:
-            print(f"  [{SKIP_KEY.upper()} pressed, SKIPPING]")
+            print(f"  [{SKIP_KEY.name.upper()} pressed, SKIPPING]")
         random_wait(0.2, 0.4)
         return True
     return False
@@ -382,14 +404,9 @@ def handle_match_end():
         random_screen_click()
         random_wait(1.5, 3.0)
 
-rect = get_game_rect()
-px, py = rel_to_screen(*STATE_POINTS['play']['pos'])
-print(f"Ablak: {rect} | Play pozíció: ({px}, {py}) | Szín ott: {pyautogui.pixel(px, py)}")
-pyautogui.moveTo(px, py, duration=0.5)
-
 # --- MAIN GAME LOOP ---
 
-print(f"Ready! Color-based mode active. (Skip step: {SKIP_KEY.upper()} | Emergency stop: drag mouse to top-left corner)\n")
+print(f"Ready! (Skip step: {SKIP_KEY.name.upper()} | Emergency stop: drag mouse to top-left corner)\n")
 
 match_count = 1
 
