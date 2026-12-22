@@ -1,7 +1,7 @@
 import time
 import pyautogui
 
-print("Vidd az egeret a pontra 3 másodpercen belül...")
+print("Move the mouse to the point within 3 seconds...")
 time.sleep(3)
 
 w, h = pyautogui.size()

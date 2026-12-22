@@ -19,7 +19,7 @@ def rel_to_screen(rel_x, rel_y, base_aspect=16/9):
 
     return int(off_x + eff_w * rel_x), int(off_y + eff_h * rel_y)
 
-print("3 másodperc múlva a Hearthstone adott pontjára viszem az egeret...")
+print("Moving cursor in 3 seconds...")
 time.sleep(3)
 
 x, y = rel_to_screen(REL_X, REL_Y)
@@ -29,5 +29,5 @@ pyautogui.moveTo(x, y, duration=0.3)
 time.sleep(0.2)
 rgb = pyautogui.pixel(x, y)
 
-print(f"Képernyő koordináta: ({x}, {y})")
+print(f"Screen coordinates: ({x}, {y})")
 print(f"'rgb': {rgb},")

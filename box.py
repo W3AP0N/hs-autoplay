@@ -3,11 +3,11 @@ import pyautogui
 
 w, h = pyautogui.size()
 
-print("1. Vidd az egeret a gomb BAL FELSŐ sarkára (3 mp)...")
+print("1. Move the mouse to the TOP LEFT corner of the button (3 mp)...")
 time.sleep(3)
 x1, y1 = pyautogui.position()
 
-print("2. Vidd az egeret a gomb JOBB ALSÓ sarkára (3 mp)...")
+print("2. Move the mouse to the BOTTOM RIGHT corner of the button (3 mp)...")
 time.sleep(3)
 x2, y2 = pyautogui.position()
 

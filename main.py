@@ -1,52 +1,214 @@
-import os
 import random
 import time
-import keyboard
+from pynput import keyboard as pynput_kb
 import pyautogui
-from PIL import Image
+import pywinctl as pwc
 
 # --- CONFIGURATION ---
 pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0
-SKIP_KEY = 'f8'
+SKIP_KEY = pynput_kb.Key.f8
 skip_requested = False
 last_skip_time = 0.0
 
-# Detect monitor resolution and select the matching assets folder
-_, screen_height = pyautogui.size()
-RESOLUTION = '1440p' if screen_height >= 1440 else '1080p'
-IMAGE_DIR = os.path.join('assets', RESOLUTION)
-
-# Load all images into memory once at startup
-IMAGE_FILES = {
-    'play': 'play.png',
-    'found': 'found.png',
-    'confirm': 'confirm.png',
-    '1mana': '1mana.png',
-    'endturn': 'endturn.png',
-    'confirm_endturn': 'confirm_endturn.png',
-    'settings': 'settings.png',
-    'concede': 'concede.png',
-    'defeat': 'defeat.png',
-    'victory': 'victory.png',
+# State definitions using relative coordinates (0.0 - 1.0) inside a 16:9 game box.
+# IMPORTANT: Replace these placeholder 'pos' and 'rgb' values with your own measured values!
+STATE_POINTS = {
+    'play': {
+        'pos': (0.7285, 0.7785),
+        'rgb': (92, 255, 255),
+        'box': (0.7008, 0.7708, 0.7621, 0.8757),
+        'tol': 45,
+    },
+    'found': {
+        'pos': (0.5148, 0.8361),
+        'rgb': (62, 61, 56),
+        'tol': 18,
+    },
+    'search_stopped': {
+        'pos': (0.5148, 0.8361),
+        'rgb': (74, 21, 19),
+        'tol': 20,
+    },
+    'search_restarted': {
+        'pos': (0.5145, 0.8333),
+        'rgb': (241, 206, 179),
+        'tol': 25,
+    },
+    'confirm': {
+        'pos': (0.4941, 0.7632),
+        'rgb': (180, 232, 255),
+        'box': (0.4664, 0.7646, 0.5367, 0.7944),
+        'tol': 25,
+    },
+    '1mana': {
+        'pos': (0.6918, 0.9181),
+        'rgbs': [
+            (39, 70, 105),
+            (48, 82, 121),
+        ],
+        'tol': 45,
+    },
+    'endturn': {
+        'pos': (0.8082, 0.4340),
+        'rgbs': [
+            (242, 193, 123),
+            (168, 145, 129),
+            (241, 209, 181),
+            (160, 199, 172),
+            (255, 255, 183),
+        ],
+        'box': (0.7836, 0.4285, 0.8434, 0.4667),
+        'tol': 45,
+    },
+    'confirm_endturn': {
+        'pos': (0.8145, 0.4389),
+        'rgb': (78, 64, 53),
+        'tol': 40,
+    },
+    'settings': {
+        'box': (0.9668, 0.9618, 0.9871, 0.9847),
+        'anchor': 'bottom_right',
+    },
+    'concede': {
+        'box': (0.4551, 0.3333, 0.5453, 0.3590),
+    },
+    'match_end_text': {
+        'positions': [
+            (0.4219, 0.9340),
+            (0.4293, 0.9368),
+            (0.4734, 0.9424),
+            (0.5293, 0.9444),
+            (0.5785, 0.9521),
+        ],
+        'rgb': (255, 255, 255),
+        'tol': 20,
+    },
 }
 
-IMAGES = {
-    name: Image.open(os.path.join(IMAGE_DIR, path))
-    for name, path in IMAGE_FILES.items()
-}
 
-
-def _on_skip_press(event):
+def _on_skip_press(key):
     global skip_requested, last_skip_time
-    now = time.time()
-    # Only accept a skip if at least 0.5s has passed since the last one
-    if now - last_skip_time > 0.5:
-        skip_requested = True
-        last_skip_time = now
+    if key == SKIP_KEY:
+        now = time.time()
+        if now - last_skip_time > 0.5:
+            skip_requested = True
+            last_skip_time = now
+
+_listener = pynput_kb.Listener(on_press=_on_skip_press)
+_listener.daemon = True
+_listener.start()
+
+# --- COORDINATE & COLOR FUNCTIONS ---
+
+GAME_WINDOW_TITLE = "Hearthstone"
+
+_last_game_rect = None
+
+def get_game_rect():
+    """Returns (left, top, width, height) of the Hearthstone window.
+    Works on both Windows and Linux (X11). Falls back to last known rect or full screen."""
+    global _last_game_rect
+    try:
+        windows = pwc.getWindowsWithTitle(GAME_WINDOW_TITLE)
+        if windows:
+            win = windows[0]
+            if not win.isMinimized and win.width > 0 and win.height > 0:
+                _last_game_rect = (win.left, win.top, win.width, win.height)
+                return _last_game_rect
+    except Exception:
+        pass
+
+    if _last_game_rect is not None:
+        return _last_game_rect
+
+    # Tartalék: ha még egyszer sem találta meg, teljes képernyő
+    w, h = pyautogui.size()
+    return (0, 0, w, h)
 
 
-keyboard.on_press_key(SKIP_KEY, _on_skip_press)
+def rel_to_screen(rel_x, rel_y, anchor='center', base_aspect=16/9):
+    """Hearthstone (Unity) skálázás: mindig a magassághoz (h) igazodik."""
+    left, top, w, h = get_game_rect()
+    eff_w = h * base_aspect
+
+    if anchor == 'bottom_right':
+        off_x = left + (w - eff_w)
+    else:
+        off_x = left + (w - eff_w) / 2
+
+    return int(off_x + eff_w * rel_x), int(top + h * rel_y)
+
+
+_offscreen_warned = False
+
+def get_pixel_color(rel_x, rel_y):
+    """Returns the RGB tuple of the pixel, or None if outside the screen."""
+    global _offscreen_warned
+    x, y = rel_to_screen(rel_x, rel_y)
+    sw, sh = pyautogui.size()
+
+    if x < 0 or y < 0 or x >= sw or y >= sh:
+        if not _offscreen_warned:
+            print(f"  [!] Hearthstone window is off-screen! - Waiting...")
+            _offscreen_warned = True
+        return None
+
+    if _offscreen_warned:
+        print("  [OK] Window is back on screen, resuming...")
+        _offscreen_warned = False
+
+    return pyautogui.pixel(x, y)
+
+
+def color_matches(actual_rgb, target_rgb, tolerance=35):
+    """Returns True if actual_rgb is within tolerance of target_rgb."""
+    return all(abs(a - t) <= tolerance for a, t in zip(actual_rgb, target_rgb))
+
+
+def check_state(state_key):
+    """Returns True if the pixel color(s) for state_key match the target."""
+    cfg = STATE_POINTS[state_key]
+    tol = cfg['tol']
+
+# Ha több pozíció van megadva, MINDNEK stimmelnie kell egyszerre
+    if 'positions' in cfg:
+        colors = [get_pixel_color(*p) for p in cfg['positions']]
+        if any(c is None for c in colors):
+            return False
+        return all(color_matches(c, cfg['rgb'], tol) for c in colors)
+
+    actual = get_pixel_color(*cfg['pos'])
+    if actual is None:
+        return False
+
+    if 'rgbs' in cfg:
+        return any(color_matches(actual, target, tol) for target in cfg['rgbs'])
+    return color_matches(actual, cfg['rgb'], tol)
+
+def check_match_end():
+    """Returns True if the 'Click to continue' text is detected."""
+    return check_state('match_end_text')
+
+def check_endturn_safe():
+    pos = STATE_POINTS['endturn']['pos']
+    actual = get_pixel_color(*pos)
+
+    if not check_state('endturn'):
+        return False
+
+    x1, y1, x2, y2 = STATE_POINTS['endturn']['box']
+    px1, py1 = rel_to_screen(x1, y1)
+    px2, py2 = rel_to_screen(x2, y2)
+
+    region = (px1, py1, max(1, px2 - px1), max(1, py2 - py1))
+    btn_img = pyautogui.screenshot(region=region)
+
+    pixels = list(btn_img.get_flattened_data())
+    dark_count = sum(1 for r, g, b in pixels if r < 60 and g < 60 and b < 60)
+    dark_ratio = dark_count / len(pixels)
+
+    return dark_ratio > 0.05
 
 
 # --- UTILITY FUNCTIONS ---
@@ -61,7 +223,7 @@ def check_skip(step_name, silent=False):
     if skip_requested:
         skip_requested = False
         if not silent:
-            print(f"  [{SKIP_KEY.upper()} pressed, SKIPPING]")
+            print(f"  [{SKIP_KEY.name.upper()} pressed, SKIPPING]")
         random_wait(0.2, 0.4)
         return True
     return False
@@ -103,72 +265,73 @@ def micro_adjust():
 
 
 def move_to_left_side():
-    width, height = pyautogui.size()
-    target_x = random.randint(int(width * 0.02), int(width * 0.10))
-    target_y = random.randint(int(height * 0.25), int(height * 0.75))
+    target_x, target_y = rel_to_screen(random.uniform(0.02, 0.10), random.uniform(0.25, 0.75))
     smooth_move(target_x, target_y)
 
 
 def random_screen_click():
-    width, height = pyautogui.size()
-    target_x = random.randint(int(width * 0.20), int(width * 0.80))
-    target_y = random.randint(int(height * 0.20), int(height * 0.80))
+    target_x, target_y = rel_to_screen(random.uniform(0.20, 0.80), random.uniform(0.20, 0.80))
     smooth_move(target_x, target_y)
     random_wait(0.05, 0.15)
     pyautogui.click()
 
 
-def check_image(image_key, confidence=0.8):
-    try:
-        return pyautogui.locateOnScreen(IMAGES[image_key], confidence=confidence) is not None
-    except pyautogui.ImageNotFoundException:
-        return False
+def click_state(state_key):
+    """Clicks at a random point inside the button's relative bounding box."""
+    cfg = STATE_POINTS[state_key]
+    anchor = cfg.get('anchor', 'center')
+
+    if 'box' in cfg:
+        x1, y1, x2, y2 = cfg['box']
+        rel_x = random.uniform(x1, x2)
+        rel_y = random.uniform(y1, y2)
+    else:
+        rel_x, rel_y = cfg['pos']
+
+    tx, ty = rel_to_screen(rel_x, rel_y, anchor=anchor)
+    smooth_move(tx, ty)
+    micro_adjust()
+    random_wait(0.05, 0.15)
+    pyautogui.click()
+    random_wait(0.2, 0.4)
+    move_to_left_side()
 
 
-def check_match_end():
-    """Returns True if either defeat.png or victory.png is visible."""
-    return check_image('defeat') or check_image('victory')
-
-
-def click_image(image_key, confidence=0.8, margin=5):
-    try:
-        box = pyautogui.locateOnScreen(IMAGES[image_key], confidence=confidence)
-        if box is not None:
-            rand_x = random.randint(box.left + margin, box.left + box.width - margin)
-            rand_y = random.randint(box.top + margin, box.top + box.height - margin)
-            smooth_move(rand_x, rand_y)
-            micro_adjust()
-            random_wait(0.05, 0.15)
-            pyautogui.click()
-            random_wait(0.2, 0.4)
-            move_to_left_side()
-            return True
-    except pyautogui.ImageNotFoundException:
-        pass
-    return False
-
-
-def wait_and_click(image_key, message, check_end=False):
+def wait_and_click(state_key, message, check_end=False, confirm_duration=0.0):
     print(f"> {message}")
+    match_start = None
     while True:
         if check_skip(message):
             return 'skip'
         if check_end and check_match_end():
             return 'match_end'
-        if click_image(image_key):
-            return 'ok'
-        random_wait(0.2, 0.5)
+
+        found = check_endturn_safe() if state_key == 'endturn' else check_state(state_key)
+
+        if found:
+            if confirm_duration <= 0:
+                click_state(state_key)
+                return 'ok'
+            if match_start is None:
+                match_start = time.time()
+            elif time.time() - match_start >= confirm_duration:
+                click_state(state_key)
+                return 'ok'
+        else:
+            match_start = None
+
+        random_wait(0.15, 0.25)
 
 
-def wait_for_image(image_key, message=None, check_end=False, silent_skip=False):
+def wait_for_state(state_key, message=None, check_end=False, silent_skip=False):
     if message:
         print(f"> {message}")
     while True:
-        if check_skip(message or image_key, silent=silent_skip):
+        if check_skip(message or state_key, silent=silent_skip):
             return 'skip'
         if check_end and check_match_end():
             return 'match_end'
-        if check_image(image_key):
+        if check_state(state_key):
             return 'ok'
         random_wait(0.2, 0.5)
 
@@ -182,9 +345,32 @@ def wait_for_match_end(message="Waiting for match result..."):
             return 'ok'
         random_wait(0.2, 0.5)
 
+def wait_for_match_found():
+    """Waits for match found. If search is stopped, waits until manually restarted."""
+    while True:
+        if check_skip("Match search"):
+            return 'skip'
+
+        if check_state('found'):
+            return 'ok'
+
+        if check_state('search_stopped'):
+            print("  [!] Search was stopped! Please restart the search manually...")
+            # Várunk, amíg megjelenik az újraindított keresés színe
+            while True:
+                if check_skip("Waiting for manual search restart"):
+                    return 'skip'
+                if check_state('search_restarted'):
+                    print("  Starting match search...")
+                    random_wait(0.5, 1.0)
+                    break
+                random_wait(0.2, 0.5)
+
+        random_wait(0.2, 0.5)
+
 
 def verify_endturn(max_time=3.0):
-    """Checks for confirm_endturn for a few seconds.
+    """Checks for confirm_endturn color for a few seconds.
     Returns: 'ok' (confirmed), 'fail' (not found), 'match_end', or 'skip'."""
     start_time = time.time()
     while time.time() - start_time < max_time:
@@ -192,9 +378,16 @@ def verify_endturn(max_time=3.0):
             return 'skip'
         if check_match_end():
             return 'match_end'
-        if check_image('confirm_endturn'):
+
+        pos = STATE_POINTS['confirm_endturn']['pos']
+        actual = get_pixel_color(*pos)
+        matched = check_state('confirm_endturn')
+        print(f"  [DEBUG] confirm_endturn -> látott: {actual} | egyezik: {matched}")
+
+        if matched:
             return 'ok'
         random_wait(0.2, 0.4)
+
     return 'fail'
 
 
@@ -203,15 +396,14 @@ def handle_match_end():
     while True:
         if check_skip("Post-match clicking"):
             return
-        if check_image('play'):
+        if check_state('play'):
             return
         random_screen_click()
         random_wait(1.5, 3.0)
 
-
 # --- MAIN GAME LOOP ---
 
-print(f"Ready! Loaded {RESOLUTION} assets. (Skip step: {SKIP_KEY.upper()} | Emergency stop: drag mouse to top-left corner)\n")
+print(f"Ready! (Skip step: {SKIP_KEY.name.upper()} | Emergency stop: drag mouse to top-left corner)\n")
 
 match_count = 1
 
@@ -227,17 +419,22 @@ while True:
         random_wait(0.5, 1.0)
 
         # 2. Wait for match found (only if Play wasn't skipped)
-        if wait_for_image('found') == 'ok':
+        if wait_for_match_found() == 'ok':
             print("  Match found!")
             random_wait(0.5, 1.0)
 
     # 3. Starting hand confirmation
-    if wait_and_click('confirm', "Confirming starting hand...") == 'ok':
+    confirm_result = wait_and_click('confirm', "Confirming starting hand...", check_end=True, confirm_duration=0.8)
+    if confirm_result == 'match_end':
+        handle_match_end()
+        match_count += 1
+        continue
+    elif confirm_result == 'ok':
         print("  Hand confirmed!")
         random_wait(0.5, 1.0)
 
     # 4. Wait for Turn 1 (1 mana crystal)
-    mana_result = wait_for_image('1mana', "Waiting for your first turn...", check_end=True)
+    mana_result = wait_for_state('1mana', "Waiting for your first turn...", check_end=True)
     if mana_result == 'match_end':
         handle_match_end()
         match_count += 1
@@ -281,11 +478,13 @@ while True:
         continue
 
     # 6. Open Settings & Concede
-    if wait_and_click('settings', "Opening menu...") == 'ok':
-        random_wait(0.4, 0.8)
+    print("> Opening menu...")
+    click_state('settings')
+    random_wait(0.4, 0.8)
 
-    if wait_and_click('concede', "Conceding match...") == 'ok':
-        random_wait(0.5, 1.0)
+    print("> Conceding match...")
+    click_state('concede')
+    random_wait(0.5, 1.0)
 
     # 7. Wait for defeat/victory screen and return to lobby
     if wait_for_match_end() == 'ok':
