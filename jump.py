@@ -1,7 +1,8 @@
 import time
+import mss
 import pyautogui
 
-REL_X, REL_Y = 0.5145, 0.8333
+REL_X, REL_Y = 0.7285, 0.7785
 
 def rel_to_screen(rel_x, rel_y, base_aspect=16/9):
     w, h = pyautogui.size()
@@ -27,7 +28,9 @@ pyautogui.moveTo(x, y, duration=0.3)
 
 # Rövid várakozás, ha az egér ráhúzásától (hover) változik a gomb fénye
 time.sleep(0.2)
-rgb = pyautogui.pixel(x, y)
+
+with mss.mss() as sct:
+    rgb = sct.grab({"left": x, "top": y, "width": 1, "height": 1}).pixel(0, 0)
 
 print(f"Screen coordinates: ({x}, {y})")
 print(f"'rgb': {rgb},")

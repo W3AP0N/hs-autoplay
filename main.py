@@ -4,6 +4,17 @@ from pynput import keyboard as pynput_kb
 import pyautogui
 import pywinctl as pwc
 import mss
+import platform
+import ctypes
+
+IS_WINDOWS = platform.system() == "Windows"
+
+if IS_WINDOWS:
+    import win32gui
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        pass
 
 # --- CONFIGURATION ---
 pyautogui.FAILSAFE = True
@@ -11,7 +22,7 @@ pyautogui.PAUSE = 0
 SKIP_KEY = pynput_kb.Key.f8
 skip_requested = False
 last_skip_time = 0.0
-sct = mss.mss()
+sct = mss.MSS()
 _win = None
 
 # State definitions using relative coordinates (0.0 - 1.0) inside a 16:9 game box.
@@ -107,21 +118,26 @@ _listener.start()
 GAME_WINDOW_TITLE = "Hearthstone"
 
 def get_game_rect():
-    """Megvárja, amíg a játék ablaka elérhető és aktív."""
+    """Windows-on pontos belső kliensterület (win32gui), Linuxon pywinctl."""
     global _win
-    warned = False
     while True:
         try:
-            if _win is None or not _win.isAlive:
-                wins = pwc.getWindowsWithTitle(GAME_WINDOW_TITLE)
-                _win = wins[0] if wins else None
-            if _win and not _win.isMinimized and _win.isActive and _win.width > 0 and _win.height > 0:
-                return (_win.left, _win.top, _win.width, _win.height)
+            if IS_WINDOWS:
+                hwnd = win32gui.FindWindow(None, GAME_WINDOW_TITLE)
+                if hwnd and win32gui.IsWindowVisible(hwnd) and not win32gui.IsIconic(hwnd):
+                    left, top, right, bottom = win32gui.GetClientRect(hwnd)
+                    screen_left, screen_top = win32gui.ClientToScreen(hwnd, (left, top))
+                    w, h = right - left, bottom - top
+                    if w > 0 and h > 0:
+                        return (screen_left, screen_top, w, h)
+            else:
+                if _win is None or not _win.isAlive:
+                    wins = pwc.getWindowsWithTitle(GAME_WINDOW_TITLE)
+                    _win = wins[0] if wins else None
+                if _win and not _win.isMinimized and _win.width > 0 and _win.height > 0:
+                    return (_win.left, _win.top, _win.width, _win.height)
         except Exception:
             _win = None
-        if not warned:
-            print("  [!] Waiting for active Hearthstone window...")
-            warned = True
         time.sleep(0.5)
 
 
@@ -187,7 +203,7 @@ def check_state(state_key):
         colors = get_pixels(cfg['positions'])
         if any(c is None for c in colors):
             return False
-        return all(color_matches(c, cfg['rgb'], tol) for c in colors)
+        return sum(color_matches(c, cfg['rgb'], tol) for c in colors) >= 4
 
     actual = get_pixel_color(*cfg['pos'])
     if actual is None:
@@ -445,14 +461,14 @@ def play_match(match_count):
             check_end=True
         )
         if result == 'ok':
-            random_wait(0.3, 0.5)
+            random_wait(1.0, 1.5)
             result = verify_endturn()
             if result == 'fail':
                 print(f"  Turn did not end, retrying turn {turns + 1}/5...")
                 random_wait(0.5, 1.0)
                 continue
             if result == 'ok':
-                random_wait(1.0, 2.0)
+                random_wait(1.5, 2.5)
         if result == 'match_end':
             return True
         turns += 1
@@ -463,6 +479,9 @@ def play_match(match_count):
 # --- MAIN GAME LOOP ---
 
 print(f"Ready! (Skip step: {SKIP_KEY.name.upper()} | Emergency stop: drag mouse to top-left corner)\n")
+
+colors = get_pixels(STATE_POINTS['match_end_text']['positions'])
+print(f"  [DEBUG match_end] {colors}")
 
 match_count = 1
 while True:
