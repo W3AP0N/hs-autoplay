@@ -3,6 +3,7 @@ import time
 from pynput import keyboard as pynput_kb
 import pyautogui
 import pywinctl as pwc
+import mss
 
 # --- CONFIGURATION ---
 pyautogui.FAILSAFE = True
@@ -10,6 +11,8 @@ pyautogui.PAUSE = 0
 SKIP_KEY = pynput_kb.Key.f8
 skip_requested = False
 last_skip_time = 0.0
+sct = mss.mss()
+_win = None
 
 # State definitions using relative coordinates (0.0 - 1.0) inside a 16:9 game box.
 # IMPORTANT: Replace these placeholder 'pos' and 'rgb' values with your own measured values!
@@ -103,33 +106,28 @@ _listener.start()
 
 GAME_WINDOW_TITLE = "Hearthstone"
 
-_last_game_rect = None
-
 def get_game_rect():
-    """Returns (left, top, width, height) of the Hearthstone window.
-    Works on both Windows and Linux (X11). Falls back to last known rect or full screen."""
-    global _last_game_rect
-    try:
-        windows = pwc.getWindowsWithTitle(GAME_WINDOW_TITLE)
-        if windows:
-            win = windows[0]
-            if not win.isMinimized and win.width > 0 and win.height > 0:
-                _last_game_rect = (win.left, win.top, win.width, win.height)
-                return _last_game_rect
-    except Exception:
-        pass
-
-    if _last_game_rect is not None:
-        return _last_game_rect
-
-    # Tartalék: ha még egyszer sem találta meg, teljes képernyő
-    w, h = pyautogui.size()
-    return (0, 0, w, h)
+    """Megvárja, amíg a játék ablaka elérhető és aktív."""
+    global _win
+    warned = False
+    while True:
+        try:
+            if _win is None or not _win.isAlive:
+                wins = pwc.getWindowsWithTitle(GAME_WINDOW_TITLE)
+                _win = wins[0] if wins else None
+            if _win and not _win.isMinimized and _win.isActive and _win.width > 0 and _win.height > 0:
+                return (_win.left, _win.top, _win.width, _win.height)
+        except Exception:
+            _win = None
+        if not warned:
+            print("  [!] Waiting for active Hearthstone window...")
+            warned = True
+        time.sleep(0.5)
 
 
-def rel_to_screen(rel_x, rel_y, anchor='center', base_aspect=16/9):
+def rel_to_screen(rel_x, rel_y, anchor='center', base_aspect=16/9, rect=None):
     """Hearthstone (Unity) skálázás: mindig a magassághoz (h) igazodik."""
-    left, top, w, h = get_game_rect()
+    left, top, w, h = rect or get_game_rect()
     eff_w = h * base_aspect
 
     if anchor == 'bottom_right':
@@ -142,23 +140,37 @@ def rel_to_screen(rel_x, rel_y, anchor='center', base_aspect=16/9):
 
 _offscreen_warned = False
 
-def get_pixel_color(rel_x, rel_y):
-    """Returns the RGB tuple of the pixel, or None if outside the screen."""
+def get_pixels(points):
+    """Több pont RGB színét olvassa ki egyetlen mss képernyőfotóból."""
     global _offscreen_warned
-    x, y = rel_to_screen(rel_x, rel_y)
+    rect = get_game_rect()
+    coords = [rel_to_screen(*p, rect=rect) for p in points]
     sw, sh = pyautogui.size()
 
-    if x < 0 or y < 0 or x >= sw or y >= sh:
+    if any(x < 0 or y < 0 or x >= sw or y >= sh for x, y in coords):
         if not _offscreen_warned:
-            print(f"  [!] Hearthstone window is off-screen! - Waiting...")
+            print("  [!] Hearthstone window is off-screen! - Waiting...")
             _offscreen_warned = True
-        return None
+        return [None] * len(coords)
 
     if _offscreen_warned:
         print("  [OK] Window is back on screen, resuming...")
         _offscreen_warned = False
 
-    return pyautogui.pixel(x, y)
+    xs, ys = zip(*coords)
+    left, top = min(xs), min(ys)
+    shot = sct.grab({
+        "left": left,
+        "top": top,
+        "width": max(xs) - left + 1,
+        "height": max(ys) - top + 1,
+    })
+    return [shot.pixel(x - left, y - top) for x, y in coords]
+
+
+def get_pixel_color(rel_x, rel_y):
+    """Returns the RGB tuple of the pixel, or None if outside the screen."""
+    return get_pixels([(rel_x, rel_y)])[0]
 
 
 def color_matches(actual_rgb, target_rgb, tolerance=35):
@@ -171,9 +183,8 @@ def check_state(state_key):
     cfg = STATE_POINTS[state_key]
     tol = cfg['tol']
 
-# Ha több pozíció van megadva, MINDNEK stimmelnie kell egyszerre
     if 'positions' in cfg:
-        colors = [get_pixel_color(*p) for p in cfg['positions']]
+        colors = get_pixels(cfg['positions'])
         if any(c is None for c in colors):
             return False
         return all(color_matches(c, cfg['rgb'], tol) for c in colors)
@@ -186,14 +197,8 @@ def check_state(state_key):
         return any(color_matches(actual, target, tol) for target in cfg['rgbs'])
     return color_matches(actual, cfg['rgb'], tol)
 
-def check_match_end():
-    """Returns True if the 'Click to continue' text is detected."""
-    return check_state('match_end_text')
 
 def check_endturn_safe():
-    pos = STATE_POINTS['endturn']['pos']
-    actual = get_pixel_color(*pos)
-
     if not check_state('endturn'):
         return False
 
@@ -201,14 +206,20 @@ def check_endturn_safe():
     px1, py1 = rel_to_screen(x1, y1)
     px2, py2 = rel_to_screen(x2, y2)
 
-    region = (px1, py1, max(1, px2 - px1), max(1, py2 - py1))
-    btn_img = pyautogui.screenshot(region=region)
+    shot = sct.grab({
+        "left": px1,
+        "top": py1,
+        "width": max(1, px2 - px1),
+        "height": max(1, py2 - py1),
+    })
+    rgb = shot.rgb
+    pixels = zip(rgb[0::3], rgb[1::3], rgb[2::3])
+    dark = sum(max(p) < 60 for p in pixels)
+    return dark / (len(rgb) // 3) > 0.05
 
-    pixels = list(btn_img.get_flattened_data())
-    dark_count = sum(1 for r, g, b in pixels if r < 60 and g < 60 and b < 60)
-    dark_ratio = dark_count / len(pixels)
-
-    return dark_ratio > 0.05
+def check_match_end():
+    """Returns True if the 'Click to continue' text is detected."""
+    return check_state('match_end_text')
 
 
 # --- UTILITY FUNCTIONS ---
@@ -323,11 +334,11 @@ def wait_and_click(state_key, message, check_end=False, confirm_duration=0.0):
         random_wait(0.15, 0.25)
 
 
-def wait_for_state(state_key, message=None, check_end=False, silent_skip=False):
+def wait_for_state(state_key, message=None, check_end=False):
     if message:
         print(f"> {message}")
     while True:
-        if check_skip(message or state_key, silent=silent_skip):
+        if check_skip(message or state_key):
             return 'skip'
         if check_end and check_match_end():
             return 'match_end'
@@ -336,27 +347,17 @@ def wait_for_state(state_key, message=None, check_end=False, silent_skip=False):
         random_wait(0.2, 0.5)
 
 
-def wait_for_match_end(message="Waiting for match result..."):
-    print(f"> {message}")
-    while True:
-        if check_skip(message):
-            return 'skip'
-        if check_match_end():
-            return 'ok'
-        random_wait(0.2, 0.5)
-
 def wait_for_match_found():
     """Waits for match found. If search is stopped, waits until manually restarted."""
     while True:
         if check_skip("Match search"):
             return 'skip'
 
-        if check_state('found'):
+        if check_state('found') or check_state('confirm'):
             return 'ok'
 
         if check_state('search_stopped'):
             print("  [!] Search was stopped! Please restart the search manually...")
-            # Várunk, amíg megjelenik az újraindított keresés színe
             while True:
                 if check_skip("Waiting for manual search restart"):
                     return 'skip'
@@ -369,6 +370,25 @@ def wait_for_match_found():
         random_wait(0.2, 0.5)
 
 
+def concede():
+    """Újrapróbálja a feladást, amíg meg nem jelenik a meccs vége vagy a Play gomb."""
+    print("> Conceding match...")
+    while not check_match_end():
+        if check_state('play'):
+            return True
+        if check_skip("Concede"):
+            return False
+        click_state('settings')
+        random_wait(0.4, 0.8)
+        click_state('concede')
+        deadline = time.time() + 15
+        while time.time() < deadline and not check_match_end() and not check_state('play'):
+            if check_skip("Waiting for match result"):
+                return False
+            time.sleep(0.2)
+    return True
+
+
 def verify_endturn(max_time=3.0):
     """Checks for confirm_endturn color for a few seconds.
     Returns: 'ok' (confirmed), 'fail' (not found), 'match_end', or 'skip'."""
@@ -378,13 +398,7 @@ def verify_endturn(max_time=3.0):
             return 'skip'
         if check_match_end():
             return 'match_end'
-
-        pos = STATE_POINTS['confirm_endturn']['pos']
-        actual = get_pixel_color(*pos)
-        matched = check_state('confirm_endturn')
-        print(f"  [DEBUG] confirm_endturn -> látott: {actual} | egyezik: {matched}")
-
-        if matched:
+        if check_state('confirm_endturn'):
             return 'ok'
         random_wait(0.2, 0.4)
 
@@ -401,95 +415,60 @@ def handle_match_end():
         random_screen_click()
         random_wait(1.5, 3.0)
 
+def play_match(match_count):
+    """Lejátszik egy meccset. True, ha jöhetnek a meccs végi képernyők."""
+    msg = "Go to the play tab..." if match_count == 1 else "Ready for the next game..."
+    if wait_and_click('play', msg) == 'ok':
+        print("  Starting match search...")
+        random_wait(0.5, 1.0)
+        if wait_for_match_found() == 'ok':
+            print("  Match found!")
+            random_wait(0.5, 1.0)
+
+    result = wait_and_click(
+        'confirm', "Confirming starting hand...",
+        check_end=True, confirm_duration=0.8
+    )
+    if result == 'match_end':
+        return True
+    if result == 'ok':
+        print("  Hand confirmed!")
+        random_wait(0.5, 1.0)
+
+    if wait_for_state('1mana', "Waiting for your first turn...", check_end=True) == 'match_end':
+        return True
+
+    turns = 0
+    while turns < 5:
+        result = wait_and_click(
+            'endturn', f"Turn {turns + 1}/5 - waiting for End Turn button...",
+            check_end=True
+        )
+        if result == 'ok':
+            random_wait(0.3, 0.5)
+            result = verify_endturn()
+            if result == 'fail':
+                print(f"  Turn did not end, retrying turn {turns + 1}/5...")
+                random_wait(0.5, 1.0)
+                continue
+            if result == 'ok':
+                random_wait(1.0, 2.0)
+        if result == 'match_end':
+            return True
+        turns += 1
+
+    return concede()
+
+
 # --- MAIN GAME LOOP ---
 
 print(f"Ready! (Skip step: {SKIP_KEY.name.upper()} | Emergency stop: drag mouse to top-left corner)\n")
 
 match_count = 1
-
 while True:
     print(f"=== Match #{match_count} ===")
-
-    # 1. Start / Play
-    play_msg = "Go to the play tab..." if match_count == 1 else "Ready for the next game..."
-    play_result = wait_and_click('play', play_msg)
-
-    if play_result == 'ok':
-        print("  Starting match search...")
-        random_wait(0.5, 1.0)
-
-        # 2. Wait for match found (only if Play wasn't skipped)
-        if wait_for_match_found() == 'ok':
-            print("  Match found!")
-            random_wait(0.5, 1.0)
-
-    # 3. Starting hand confirmation
-    confirm_result = wait_and_click('confirm', "Confirming starting hand...", check_end=True, confirm_duration=0.8)
-    if confirm_result == 'match_end':
+    if play_match(match_count):
         handle_match_end()
-        match_count += 1
-        continue
-    elif confirm_result == 'ok':
-        print("  Hand confirmed!")
-        random_wait(0.5, 1.0)
-
-    # 4. Wait for Turn 1 (1 mana crystal)
-    mana_result = wait_for_state('1mana', "Waiting for your first turn...", check_end=True)
-    if mana_result == 'match_end':
-        handle_match_end()
-        match_count += 1
-        continue
-
-    # 5. End Turn Loop (5 confirmed turns)
-    early_end = False
-    successful_turns = 0
-    while successful_turns < 5:
-        result = wait_and_click(
-            'endturn',
-            f"Turn {successful_turns + 1}/5 - waiting for End Turn button...",
-            check_end=True
-        )
-
-        if result == 'match_end':
-            early_end = True
-            break
-        elif result == 'skip':
-            successful_turns += 1
-            continue
-        elif result == 'ok':
-            random_wait(1.0, 2.0)
-            verification = verify_endturn(max_time=3.0)
-
-            if verification == 'match_end':
-                early_end = True
-                break
-            elif verification == 'ok':
-                successful_turns += 1
-                random_wait(1.0, 2.0)
-            elif verification == 'skip':
-                successful_turns += 1
-            else:
-                print(f"  Turn did not end, retrying turn {successful_turns + 1}/5...")
-                random_wait(0.5, 1.0)
-
-    if early_end:
-        handle_match_end()
-        match_count += 1
-        continue
-
-    # 6. Open Settings & Concede
-    print("> Opening menu...")
-    click_state('settings')
-    random_wait(0.4, 0.8)
-
-    print("> Conceding match...")
-    click_state('concede')
-    random_wait(0.5, 1.0)
-
-    # 7. Wait for defeat/victory screen and return to lobby
-    if wait_for_match_end() == 'ok':
-        handle_match_end()
-
     print(f"Match #{match_count} complete!\n")
     match_count += 1
     random_wait(0.5, 1.5)

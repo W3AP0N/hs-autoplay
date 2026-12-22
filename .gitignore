@@ -1,0 +1,20 @@
+# Virtuális környezetek
+.venv/
+venv/
+env/
+
+# PyCharm / IDE beállítások
+.idea/
+
+# Python cache és fordított fájlok
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Logok és ideiglenes fájlok
+*.log
+*.tmp
+
+# Operációs rendszer fájlok
+.DS_Store
+Thumbs.db
