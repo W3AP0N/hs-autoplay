@@ -20,6 +20,9 @@ if IS_WINDOWS:
 pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0
 SKIP_KEY = pynput_kb.Key.f8
+DEBUG_KEY = pynput_kb.Key.f9
+DEBUG = False
+_debug_cache = {}
 skip_requested = False
 last_skip_time = 0.0
 sct = mss.MSS()
@@ -102,16 +105,27 @@ STATE_POINTS = {
 
 
 def _on_skip_press(key):
-    global skip_requested, last_skip_time
-    if key == SKIP_KEY:
-        now = time.time()
-        if now - last_skip_time > 0.5:
-            skip_requested = True
-            last_skip_time = now
+    global skip_requested, last_skip_time, DEBUG
+    now = time.time()
+    if key == SKIP_KEY and now - last_skip_time > 0.5:
+        skip_requested = True
+        last_skip_time = now
+    elif key == DEBUG_KEY:
+        DEBUG = not DEBUG
+        _debug_cache.clear()
+        print(f"\n  [DEBUG MODE: {'ON' if DEBUG else 'OFF'}]\n")
 
 _listener = pynput_kb.Listener(on_press=_on_skip_press)
 _listener.daemon = True
 _listener.start()
+
+def debug_log(key, value, message):
+    """Csak akkor írja ki az üzenetet, ha DEBUG aktív ÉS megváltozott az érték."""
+    if not DEBUG:
+        return
+    if _debug_cache.get(key) != value:
+        _debug_cache[key] = value
+        print(f"  [DBG] {message}")
 
 # --- COORDINATE & COLOR FUNCTIONS ---
 
@@ -202,16 +216,31 @@ def check_state(state_key):
     if 'positions' in cfg:
         colors = get_pixels(cfg['positions'])
         if any(c is None for c in colors):
+            if DEBUG:
+                debug_log(state_key, None, f"{state_key}: off-screen")
             return False
-        return sum(color_matches(c, cfg['rgb'], tol) for c in colors) >= 4
+        matches = sum(color_matches(c, cfg['rgb'], tol) for c in colors)
+        matched = matches >= 4
+        return matched
 
     actual = get_pixel_color(*cfg['pos'])
     if actual is None:
+        if DEBUG:
+            debug_log(state_key, None, f"{state_key}: off-screen")
         return False
 
     if 'rgbs' in cfg:
-        return any(color_matches(actual, target, tol) for target in cfg['rgbs'])
-    return color_matches(actual, cfg['rgb'], tol)
+        matched = any(color_matches(actual, target, tol) for target in cfg['rgbs'])
+    else:
+        matched = color_matches(actual, cfg['rgb'], tol)
+
+    if DEBUG:
+        debug_log(
+            state_key,
+            (matched, actual),
+            f"{state_key}: {matched} | látott={actual} (tol={tol})"
+        )
+    return matched
 
 
 def check_endturn_safe():
@@ -231,7 +260,18 @@ def check_endturn_safe():
     rgb = shot.rgb
     pixels = zip(rgb[0::3], rgb[1::3], rgb[2::3])
     dark = sum(max(p) < 60 for p in pixels)
-    return dark / (len(rgb) // 3) > 0.05
+    dark_ratio = dark / (len(rgb) // 3)
+    is_safe = dark_ratio > 0.05
+
+    if DEBUG:
+        # 2 tizedesre kerekítve hasonlítjuk, hogy minimális zajra ne spameljen
+        rounded = round(dark_ratio, 2)
+        debug_log(
+            'endturn_safe',
+            (is_safe, rounded),
+            f"endturn_safe: {is_safe} | dark_ratio={dark_ratio:.3f}"
+        )
+    return is_safe
 
 def check_match_end():
     """Returns True if the 'Click to continue' text is detected."""
@@ -477,11 +517,7 @@ def play_match(match_count):
 
 
 # --- MAIN GAME LOOP ---
-
-print(f"Ready! (Skip step: {SKIP_KEY.name.upper()} | Emergency stop: drag mouse to top-left corner)\n")
-
-colors = get_pixels(STATE_POINTS['match_end_text']['positions'])
-print(f"  [DEBUG match_end] {colors}")
+print(f"Ready! (Skip: {SKIP_KEY.name.upper()} | Debug: {DEBUG_KEY.name.upper()} | Emergency stop: top-left corner)\n")
 
 match_count = 1
 while True:
