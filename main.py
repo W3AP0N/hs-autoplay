@@ -29,7 +29,7 @@ sct = mss.MSS()
 _win = None
 
 # State definitions using relative coordinates (0.0 - 1.0) inside a 16:9 game box.
-# IMPORTANT: Replace these placeholder 'pos' and 'rgb' values with your own measured values!
+# IMPORTANT: Add your own measured if the script fails to recognize one.
 STATE_POINTS = {
     'play': {
         'pos': (0.7285, 0.7785),
@@ -120,7 +120,7 @@ _listener.daemon = True
 _listener.start()
 
 def debug_log(key, value, message):
-    """Csak akkor írja ki az üzenetet, ha DEBUG aktív ÉS megváltozott az érték."""
+    """Prints the message only if DEBUG is active AND the value has changed."""
     if not DEBUG:
         return
     if _debug_cache.get(key) != value:
@@ -132,7 +132,7 @@ def debug_log(key, value, message):
 GAME_WINDOW_TITLE = "Hearthstone"
 
 def get_game_rect():
-    """Windows-on pontos belső kliensterület (win32gui), Linuxon pywinctl."""
+    """Exact inner client area on Windows (win32gui), pywinctl on Linux."""
     global _win
     while True:
         try:
@@ -156,7 +156,7 @@ def get_game_rect():
 
 
 def rel_to_screen(rel_x, rel_y, anchor='center', base_aspect=16/9, rect=None):
-    """Hearthstone (Unity) skálázás: mindig a magassághoz (h) igazodik."""
+    """Hearthstone (Unity) scaling: always adjusts to height (h)."""
     left, top, w, h = rect or get_game_rect()
     eff_w = h * base_aspect
 
@@ -171,7 +171,7 @@ def rel_to_screen(rel_x, rel_y, anchor='center', base_aspect=16/9, rect=None):
 _offscreen_warned = False
 
 def get_pixels(points):
-    """Több pont RGB színét olvassa ki egyetlen mss képernyőfotóból."""
+    """Reads the RGB colors of multiple points from a single mss screenshot."""
     global _offscreen_warned
     rect = get_game_rect()
     coords = [rel_to_screen(*p, rect=rect) for p in points]
@@ -238,7 +238,7 @@ def check_state(state_key):
         debug_log(
             state_key,
             (matched, actual),
-            f"{state_key}: {matched} | látott={actual} (tol={tol})"
+            f"{state_key}: {matched} | seen={actual} (tol={tol})"
         )
     return matched
 
@@ -427,7 +427,7 @@ def wait_for_match_found():
 
 
 def concede():
-    """Újrapróbálja a feladást, amíg meg nem jelenik a meccs vége vagy a Play gomb."""
+    """Retries conceding until the match end screen or Play button appears."""
     print("> Conceding match...")
     while not check_match_end():
         if check_state('play'):
@@ -472,7 +472,7 @@ def handle_match_end():
         random_wait(1.5, 3.0)
 
 def play_match(match_count):
-    """Lejátszik egy meccset. True, ha jöhetnek a meccs végi képernyők."""
+    """Plays a single match. Returns True when ready for the post-match screens."""
     msg = "Go to the play tab..." if match_count == 1 else "Ready for the next game..."
     if wait_and_click('play', msg) == 'ok':
         print("  Starting match search...")
